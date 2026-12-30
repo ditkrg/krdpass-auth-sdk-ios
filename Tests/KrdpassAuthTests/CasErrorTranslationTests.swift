@@ -340,7 +340,8 @@ final class TokenOpErrorTranslationTests: XCTestCase {
     }
 }
 
-/// Answers every request with the same status and body.
+/// Answers every request with the same status and body, except the JWKS fetch a refresh starts
+/// with, which always succeeds.
 final class StaticResponseURLProtocol: URLProtocol {
     // nonisolated(unsafe): set before the request under test, one test at a time.
     nonisolated(unsafe) static var status = 200
@@ -350,11 +351,13 @@ final class StaticResponseURLProtocol: URLProtocol {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
+        let isJwks = request.url!.lastPathComponent == "jwks"
         let response = HTTPURLResponse(
-            url: request.url!, statusCode: Self.status, httpVersion: "HTTP/1.1",
+            url: request.url!, statusCode: isJwks ? 200 : Self.status, httpVersion: "HTTP/1.1",
             headerFields: ["Content-Type": "application/json"])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Self.body)
+        client?.urlProtocol(
+            self, didLoad: isJwks ? Data(JWTTestSupport.jwkJson.utf8) : Self.body)
         client?.urlProtocolDidFinishLoading(self)
     }
 

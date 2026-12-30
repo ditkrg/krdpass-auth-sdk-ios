@@ -47,7 +47,8 @@ final class UrlSessionReachesCasClientTests: XCTestCase {
     @MainActor
     func testInjectedSessionCarriesTheRefreshRequest() async throws {
         let auth = makeAuth(session: makeSession())
-        MockURLProtocol.setResponse(
+        MockURLProtocol.setResponse(Data(JWTTestSupport.jwkJson.utf8))
+        MockURLProtocol.enqueueResponse(
             Data(#"{"access_token":"new-access","token_type":"Bearer","expires_in":3600}"#.utf8))
 
         let tokens = try await auth.refreshTokens(refreshToken: "refresh-token")
@@ -68,16 +69,13 @@ final class UrlSessionReachesCasClientTests: XCTestCase {
             issuer: KrdpassEnvironment.production.authServerUrl,
             audience: "client",
             expiresIn: 300)
-        MockURLProtocol.setResponse(
+        MockURLProtocol.setResponse(Data(JWTTestSupport.jwkJson.utf8))
+        MockURLProtocol.enqueueResponse(
             Data(
                 """
                 {"access_token":"new-access","token_type":"Bearer","expires_in":3600,\
                 "id_token":"\(idToken)"}
                 """.utf8))
-        // The validator fetches the JWKS after the token response (FIFO).
-        MockURLProtocol.enqueueResponse(
-            JWTTestSupport.jwkJson.data(using: .utf8) ?? Data(), statusCode: 200,
-            headers: ["Content-Type": "application/json"])
 
         let tokens = try await auth.refreshTokens(refreshToken: "refresh-token")
 
@@ -90,15 +88,13 @@ final class UrlSessionReachesCasClientTests: XCTestCase {
         let auth = makeAuth(session: makeSession())
         let idToken = try JWTTestSupport.makeToken(
             issuer: "https://attacker.example", audience: "client", expiresIn: 300)
-        MockURLProtocol.setResponse(
+        MockURLProtocol.setResponse(Data(JWTTestSupport.jwkJson.utf8))
+        MockURLProtocol.enqueueResponse(
             Data(
                 """
                 {"access_token":"new-access","token_type":"Bearer","expires_in":3600,\
                 "id_token":"\(idToken)"}
                 """.utf8))
-        MockURLProtocol.enqueueResponse(
-            JWTTestSupport.jwkJson.data(using: .utf8) ?? Data(), statusCode: 200,
-            headers: ["Content-Type": "application/json"])
 
         do {
             _ = try await auth.refreshTokens(refreshToken: "refresh-token")
@@ -108,22 +104,12 @@ final class UrlSessionReachesCasClientTests: XCTestCase {
         }
     }
 
-    /// The token may be perfectly good; only the key set could not be reached. Reporting
-    /// invalid_id_token here tells the caller to sign the user out over a network blip.
+    /// A refresh token is single-use. Spending it and only then finding the keys unreachable would
+    /// lose the replacement, so the keys come first and their failure is retryable.
     @MainActor
-    func testRefreshReportsAnUnreachableJwksAsRetryable() async throws {
+    func testRefreshDoesNotSpendTheTokenWhenTheJwksIsUnreachable() async throws {
         let auth = makeAuth(session: makeSession())
-        let idToken = try JWTTestSupport.makeToken(
-            issuer: KrdpassEnvironment.production.authServerUrl,
-            audience: "client",
-            expiresIn: 300)
-        MockURLProtocol.setResponse(
-            Data(
-                """
-                {"access_token":"new-access","token_type":"Bearer","expires_in":3600,\
-                "id_token":"\(idToken)"}
-                """.utf8))
-        MockURLProtocol.enqueueResponse(Data(), statusCode: 503)
+        MockURLProtocol.setResponse(Data(), statusCode: 503)
 
         do {
             _ = try await auth.refreshTokens(refreshToken: "refresh-token")
@@ -131,6 +117,27 @@ final class UrlSessionReachesCasClientTests: XCTestCase {
         } catch let error as KrdpassError {
             XCTAssertEqual(error.code, "network_error")
         }
+        XCTAssertEqual(
+            MockURLProtocol.lastRequest?.url?.absoluteString,
+            KrdpassEnvironment.production.jwksEndpoint,
+            "the refresh request must not go out")
+    }
+
+    /// A 307 to another host would re-send the token there.
+    @MainActor
+    func testRedirectsAreNotFollowed() async throws {
+        let auth = makeAuth(session: makeSession())
+        MockURLProtocol.setResponse(
+            Data(), statusCode: 307, headers: ["Location": "https://attacker.example/userinfo"])
+        MockURLProtocol.enqueueResponse(Data(#"{"sub":"stolen"}"#.utf8))
+
+        do {
+            _ = try await auth.getUserInfo(accessToken: "access-token")
+            XCTFail("a redirect must not produce a result")
+        } catch let error as KrdpassError {
+            XCTAssertNil(error.code, "a redirect is permanent, not retryable")
+        }
+        XCTAssertEqual(MockURLProtocol.responseQueue.count, 1, "nothing may reach the new host")
     }
 
     @MainActor

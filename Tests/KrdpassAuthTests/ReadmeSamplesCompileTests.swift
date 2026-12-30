@@ -57,6 +57,15 @@ private func readingCitizenIdentity(auth: KrdpassAuth, tokens: KrdpassTokenResul
     _ = scoped
 }
 
+private final class SampleSceneDelegate: UIResponder, UIWindowSceneDelegate {
+    func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
+        guard userActivity.activityType == NSUserActivityTypeBrowsingWeb,
+            let url = userActivity.webpageURL
+        else { return }
+        KrdpassAuth.shared?.handle(url)
+    }
+}
+
 @MainActor
 private func quickstartClientOnlyAsync(auth: KrdpassAuth) async throws {
     let tokens = try await auth.signIn(scopes: ["openid", "profile"])

@@ -35,6 +35,8 @@ internal class MockURLProtocol: URLProtocol {
     /// Body of `lastRequest`, captured here rather than read back by the tests: URLSession turns
     /// an `httpBody` into a one-shot `httpBodyStream`, which only `startLoading` can still read.
     nonisolated(unsafe) static var lastRequestBody: String = ""
+    /// Seconds each response takes, so a test can overlap two callers.
+    nonisolated(unsafe) static var latency: TimeInterval = 0
     private static let lock = NSRecursiveLock()
 
     static func setResponse(_ data: Data, statusCode: Int = 200, headers: [String: String] = [:]) {
@@ -78,6 +80,7 @@ internal class MockURLProtocol: URLProtocol {
 
         let response = Self.responseQueue.removeFirst()
         Self.lock.unlock()
+        if Self.latency > 0 { Thread.sleep(forTimeInterval: Self.latency) }
 
         let httpResponse = HTTPURLResponse(
             url: request.url!,
@@ -86,6 +89,10 @@ internal class MockURLProtocol: URLProtocol {
             headerFields: response.headers
         )!
 
+        if let location = response.headers["Location"], let url = URL(string: location) {
+            client?.urlProtocol(
+                self, wasRedirectedTo: URLRequest(url: url), redirectResponse: httpResponse)
+        }
         client?.urlProtocol(self, didReceive: httpResponse, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: response.data)
         client?.urlProtocolDidFinishLoading(self)

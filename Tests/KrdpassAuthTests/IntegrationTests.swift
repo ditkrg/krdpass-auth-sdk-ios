@@ -420,11 +420,10 @@ final class IntegrationTests: XCTestCase {
     func testSignIn_handlesNetworkFailure() async {
         let auth = await createMockedAuth()
 
-        MockURLProtocol.setResponse(
-            "Internal Server Error".data(using: .utf8)!,
-            statusCode: 500,
-            headers: [:]
-        )
+        MockURLProtocol.responseQueue = []
+        for _ in 1...3 {
+            MockURLProtocol.enqueueResponse(Data("Internal Server Error".utf8), statusCode: 500)
+        }
 
         // The timeout has to outlast the PAR retries (3 attempts plus 1s and 2s backoff) or the
         // flow legitimately reports `.timeout` first, see the PAR-phase test below.
@@ -436,6 +435,19 @@ final class IntegrationTests: XCTestCase {
         case .failure(let error):
             XCTAssertEqual(error.code, "network_error")
         }
+    }
+
+    func testSignIn_reportsAPermanentOAuthFailureAsNotRetryable() async {
+        let auth = await createMockedAuth()
+        MockURLProtocol.setResponse(Data(#"{"error":"invalid_client"}"#.utf8), statusCode: 400)
+
+        let result = await signInResult(auth, scopes: ["openid"], timeout: 30.0)
+
+        guard case .failure(.authenticationFailed(let message, let code)) = result else {
+            return XCTFail("a 400 must not look retryable, got \(result)")
+        }
+        XCTAssertNil(code)
+        XCTAssertTrue(message.contains("invalid_client"))
     }
 
     /// The timeout must cover the PAR phase, not just the window after KRDPASS is launched:

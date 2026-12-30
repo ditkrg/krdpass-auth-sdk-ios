@@ -118,8 +118,8 @@ final class ForegroundReturnWatcher {
                 redirect, so this sign-in was cancelled. If the user *did* complete sign-in, your app \
                 is missing the KRDPASS deep-link wiring:
                   - SwiftUI: add `.withKrdpassDeepLinkHandling(auth)` to your root view.
-                  - UIKit: forward `application(_:open:options:)` and \
-                `application(_:continue:restorationHandler:)` to `auth.handle(_:)`.
+                  - UIKit with scenes: forward `scene(_:continue:)` to `auth.handle(_:)`.
+                  - UIKit without scenes: forward `application(_:continue:restorationHandler:)`.
                 (DEBUG-only; shown once per launch.)
                 """,
                 log: OSLog(subsystem: "krd.pass.auth", category: "integration"),

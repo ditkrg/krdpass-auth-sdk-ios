@@ -57,7 +57,19 @@ struct MyApp: App {
 }
 ```
 
-In a UIKit `AppDelegate`, forward the `NSUserActivity` continuation:
+In UIKit, forward the `NSUserActivity` from your `SceneDelegate`:
+
+```swift
+func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
+    guard userActivity.activityType == NSUserActivityTypeBrowsingWeb,
+          let url = userActivity.webpageURL
+    else { return }
+    KrdpassAuth.shared?.handle(url)
+}
+```
+
+An app that has not adopted scenes receives it in the `AppDelegate` instead. With scenes, iOS
+never calls this one:
 
 ```swift
 func application(
@@ -66,17 +78,16 @@ func application(
     restorationHandler: @escaping ([UIUserActivityRestoring]?) -> Void
 ) -> Bool {
     guard userActivity.activityType == NSUserActivityTypeBrowsingWeb,
-          let url = userActivity.webpageURL,
-          let auth = KrdpassAuth.shared, auth.canHandle(url)
+          let url = userActivity.webpageURL
     else { return false }
-    return auth.handle(url)
+    return KrdpassAuth.shared?.handle(url) ?? false
 }
 ```
 
 Add the `open url:` handler as well only if you also register a custom URL scheme.
 
-Without this, sign-in appears to hang: KRDPASS completes and returns to your app, and the
-result never reaches the SDK.
+Without this, every sign-in ends as `cancelled`: KRDPASS completes and returns to your app, but
+the result never reaches the SDK.
 
 ## Quickstart
 
