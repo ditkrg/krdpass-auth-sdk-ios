@@ -23,14 +23,14 @@ Swift Package Manager, via `File > Add Package Dependencies...` or `Package.swif
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/ditkrg/krdpass-auth-sdk-ios.git", exact: "1.6.0")
+    .package(url: "https://github.com/ditkrg/krdpass-auth-sdk-ios.git", exact: "1.6.1")
 ]
 ```
 
 CocoaPods, via your `Podfile`:
 
 ```ruby
-pod 'KrdpassAuth', :git => 'https://github.com/ditkrg/krdpass-auth-sdk-ios.git', :tag => 'v1.6.0'
+pod 'KrdpassAuth', :git => 'https://github.com/ditkrg/krdpass-auth-sdk-ios.git', :tag => 'v1.6.1'
 ```
 
 ## Platform setup
@@ -169,7 +169,7 @@ ends as `cancelled` once the foreground watcher sees the app return without a re
 
 `getUserInfo`, `refreshTokens`, `revokeToken`, `verifyToken` and `decodeTokenUnverified` are
 `async` methods on `KrdpassAuth`. Scopes, claims and token handling rules:
-[Reference](https://docs.digital.gov.krd/software-development/04-interoperability/16-krdpass-reference.html).
+[Reference](https://docs.digital.gov.krd/software-development/04-interoperability/17-krdpass-reference.html).
 
 The SDK never persists tokens. Storage requirements:
 [Token storage](https://github.com/ditkrg/krdpass-auth-samples/blob/main/docs/TOKEN-STORAGE.md).
