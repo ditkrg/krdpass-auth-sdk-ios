@@ -4,8 +4,8 @@
 
 ### Fixed
 
-- `refreshTokens` loads the signing keys before it spends the refresh token, so a network
-  failure no longer loses the session.
+- `refreshTokens` loads the signing keys before it spends the refresh token, so a failed key
+  download no longer loses the session.
 - A signing key change during several checks at once no longer rejects valid tokens.
 - A key set without any usable key is no longer cached.
 - Requests to KRDPASS refuse HTTP redirects.
