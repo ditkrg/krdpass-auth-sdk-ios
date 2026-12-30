@@ -39,9 +39,19 @@ extension KrdpassAuth {
     /// is returned. There is no nonce binding: OpenID Connect Core 12.2 does not require one on
     /// refresh. The returned `refreshToken` is nil when the server does not rotate refresh tokens
     /// (RFC 6749 section 6); keep the one you already hold in that case.
+    ///
+    /// The signing keys load before the refresh token is spent: failing afterwards would lose the
+    /// rotated replacement.
     public nonisolated func refreshTokens(refreshToken: String, scope: String? = nil) async throws
         -> KrdpassTokenResult
     {
+        do {
+            try await jwtVerifier.prefetchKeys()
+        } catch {
+            throw KrdpassError.networkError(
+                CasException(
+                    message: "Could not load the signing keys; the refresh token was not used"))
+        }
         let tokens = try await KrdpassAuth.translatingCasErrors {
             try await casClient.refreshTokens(refreshToken: refreshToken, scope: scope)
         }

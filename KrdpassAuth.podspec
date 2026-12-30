@@ -1,6 +1,6 @@
 Pod::Spec.new do |s|
   s.name             = 'KrdpassAuth'
-  s.version          = '1.6.0'
+  s.version          = '1.6.1'
   s.summary          = 'Official KRDPASS Authentication SDK for iOS'
   s.description      = <<-DESC
   KRDPASS Auth SDK for iOS. Handles app-to-app OAuth sign-in, deep link callbacks,

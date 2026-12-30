@@ -12,13 +12,23 @@ extension String {
 /// its public entry points throw.
 extension KrdpassAuth {
 
-    /// Map a caught error onto the public ``KrdpassError``. `catch` yields `any Error` with no
-    /// `Sendable` guarantee; anything not already Sendable is re-wrapped so its message survives.
-    static func asKrdpassError(_ error: Error) -> KrdpassError {
-        if let krdpassError = error as? KrdpassError { return krdpassError }
-        if let casError = error as? CasException { return .networkError(casError) }
-        if let urlError = error as? URLError { return .networkError(urlError) }
-        return .networkError(CasException(message: error.localizedDescription))
+    /// Map a caught error onto the public ``KrdpassError``. Transport failures stay retryable
+    /// `.networkError`, as does a cancellation; a permanent OAuth failure or an unreadable
+    /// response becomes `.authenticationFailed` with `code: nil`. Messages carry through verbatim.
+    nonisolated static func asKrdpassError(_ error: Error) -> KrdpassError {
+        switch error {
+        case let error as KrdpassError:
+            return error
+        case let error as CasException:
+            return casErrorToKrdpassError(error)
+        case let error as URLError:
+            return .networkError(error)
+        case is CancellationError:
+            // CancellationError is not Sendable, so the message rides in the SDK's own carrier.
+            return .networkError(CasException(message: error.localizedDescription))
+        default:
+            return .authenticationFailed(error.localizedDescription, code: nil)
+        }
     }
 
     /// Classify a verifier failure into three codes:
@@ -53,26 +63,14 @@ extension KrdpassAuth {
             : .authenticationFailed(error.localizedDescription, code: nil)
     }
 
-    /// Run a CAS call, translating every failure (CasException, URLError, JSON parse errors,
-    /// cancellation) into the public ``KrdpassError``. Transport-level failures stay retryable
-    /// `.networkError`; anything else becomes `.authenticationFailed` with `code: nil`.
-    /// Messages carry through verbatim.
+    /// Run a CAS call, translating every failure through ``asKrdpassError(_:)``.
     static func translatingCasErrors<T: Sendable>(
         _ body: () async throws -> T
     ) async throws -> T {
         do {
             return try await body()
-        } catch let error as CasException {
-            throw casErrorToKrdpassError(error)
-        } catch let error as KrdpassError {
-            throw error
-        } catch let error as URLError {
-            throw KrdpassError.networkError(error)
-        } catch let error as CancellationError {
-            // CancellationError is not Sendable, so the message rides in the SDK's own carrier.
-            throw KrdpassError.networkError(CasException(message: error.localizedDescription))
         } catch {
-            throw KrdpassError.authenticationFailed(error.localizedDescription, code: nil)
+            throw asKrdpassError(error)
         }
     }
 }

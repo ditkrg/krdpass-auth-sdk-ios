@@ -23,14 +23,14 @@ Swift Package Manager, via `File > Add Package Dependencies...` or `Package.swif
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/ditkrg/krdpass-auth-sdk-ios.git", exact: "1.6.0")
+    .package(url: "https://github.com/ditkrg/krdpass-auth-sdk-ios.git", exact: "1.6.1")
 ]
 ```
 
 CocoaPods, via your `Podfile`:
 
 ```ruby
-pod 'KrdpassAuth', :git => 'https://github.com/ditkrg/krdpass-auth-sdk-ios.git', :tag => 'v1.6.0'
+pod 'KrdpassAuth', :git => 'https://github.com/ditkrg/krdpass-auth-sdk-ios.git', :tag => 'v1.6.1'
 ```
 
 ## Platform setup
@@ -57,7 +57,19 @@ struct MyApp: App {
 }
 ```
 
-In a UIKit `AppDelegate`, forward the `NSUserActivity` continuation:
+In UIKit, forward the `NSUserActivity` from your `SceneDelegate`:
+
+```swift
+func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
+    guard userActivity.activityType == NSUserActivityTypeBrowsingWeb,
+          let url = userActivity.webpageURL
+    else { return }
+    KrdpassAuth.shared?.handle(url)
+}
+```
+
+An app that has not adopted scenes receives it in the `AppDelegate` instead. With scenes, iOS
+never calls this one:
 
 ```swift
 func application(
@@ -66,17 +78,16 @@ func application(
     restorationHandler: @escaping ([UIUserActivityRestoring]?) -> Void
 ) -> Bool {
     guard userActivity.activityType == NSUserActivityTypeBrowsingWeb,
-          let url = userActivity.webpageURL,
-          let auth = KrdpassAuth.shared, auth.canHandle(url)
+          let url = userActivity.webpageURL
     else { return false }
-    return auth.handle(url)
+    return KrdpassAuth.shared?.handle(url) ?? false
 }
 ```
 
 Add the `open url:` handler as well only if you also register a custom URL scheme.
 
-Without this, sign-in appears to hang: KRDPASS completes and returns to your app, and the
-result never reaches the SDK.
+Without this, every sign-in ends as `cancelled`: KRDPASS completes and returns to your app, but
+the result never reaches the SDK.
 
 ## Quickstart
 
@@ -158,7 +169,7 @@ ends as `cancelled` once the foreground watcher sees the app return without a re
 
 `getUserInfo`, `refreshTokens`, `revokeToken`, `verifyToken` and `decodeTokenUnverified` are
 `async` methods on `KrdpassAuth`. Scopes, claims and token handling rules:
-[Reference](https://docs.digital.gov.krd/software-development/04-interoperability/16-krdpass-reference.html).
+[Reference](https://docs.digital.gov.krd/software-development/04-interoperability/17-krdpass-reference.html).
 
 The SDK never persists tokens. Storage requirements:
 [Token storage](https://github.com/ditkrg/krdpass-auth-samples/blob/main/docs/TOKEN-STORAGE.md).

@@ -450,8 +450,7 @@ public final class KrdpassAuth {
             } catch {
                 guard isAuthenticating, currentState == state else { return }
                 // teardownAuth() clears the handler installed above, so the report below is the
-                // only one the caller gets. CasException maps to NetworkError in both signIn
-                // phases.
+                // only one the caller gets.
                 teardownAuth()
                 completion(.failure(KrdpassAuth.asKrdpassError(error)))
             }

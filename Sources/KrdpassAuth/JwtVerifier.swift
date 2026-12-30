@@ -77,9 +77,9 @@ actor JwtVerifier {
     private let jwksEndpoint: String
     private let urlSession: URLSession
     private let log: @Sendable (String, String) -> Void
-    /// Isolation is not held across the async fetch, so two concurrent misses may both fetch:
-    /// last write wins.
     private var jwksCache: (keys: [String: Any], expiresAt: Date)?
+    /// Isolation is not held across the async fetch, so concurrent callers share this one.
+    private var jwksFetch: Task<Void, Error>?
     private static let cacheTtl: TimeInterval = 3600
     private var lastForcedRefetchAt: Date?
     /// `verifyToken` is public, so without a cooldown a stream of tokens carrying invented kids
@@ -120,39 +120,30 @@ actor JwtVerifier {
             throw TokenVerificationError.unsupportedAlgorithm(alg)
         }
 
-        guard let jwksUrl = URL(string: jwksEndpoint) else {
-            throw TokenVerificationError.invalidToken(
-                "Invalid JWKS endpoint URL: \(jwksEndpoint)")
-        }
-        // The JWKS endpoint is the root of trust for signature verification: require HTTPS so
-        // the keys can't be swapped over a downgraded transport.
-        guard jwksUrl.scheme == "https" else {
-            throw TokenVerificationError.invalidToken("JWKS endpoint must use HTTPS")
-        }
-
-        let jwks: [String: Any]
-        if let cache = jwksCache, cache.expiresAt > Date() {
-            log("DEBUG", "Using cached JWKS for \(jwksUrl.absoluteString)")
-            jwks = cache.keys
-        } else {
-            log("INFO", "Fetching fresh JWKS from \(jwksUrl.absoluteString)")
-            jwks = try await fetchJwks(jwksUrl)
-            jwksCache = (keys: jwks, expiresAt: Date().addingTimeInterval(Self.cacheTtl))
-        }
+        try await prefetchKeys()
 
         let kid = header["kid"] as? String
-        var candidates = selectJwks(from: jwks, kid: kid)
+        var candidates = selectJwks(from: jwksCache?.keys ?? [:], kid: kid)
         // Unknown kid: the signing key likely rotated inside the TTL, so refetch rather than
-        // failing verification for up to an hour. The cooldown check and its claim are one
-        // synchronous stretch of actor-isolated code, so concurrent misses yield one refetch.
-        if candidates.isEmpty,
-            Date().timeIntervalSince(lastForcedRefetchAt ?? .distantPast) >= Self.refetchCooldown
-        {
-            lastForcedRefetchAt = Date()
-            log("INFO", "kid not found in JWKS; refetching from \(jwksUrl.absoluteString)")
-            let fresh = try await fetchJwks(jwksUrl)
-            jwksCache = (keys: fresh, expiresAt: Date().addingTimeInterval(Self.cacheTtl))
-            candidates = selectJwks(from: fresh, kid: kid)
+        // failing verification for up to an hour. A caller that finds a refetch already running
+        // waits for it instead of rejecting a good token against the old keys.
+        if candidates.isEmpty {
+            if jwksFetch != nil {
+                try await refreshJwks()
+            } else if Date().timeIntervalSince(lastForcedRefetchAt ?? .distantPast)
+                >= Self.refetchCooldown
+            {
+                lastForcedRefetchAt = Date()
+                log("INFO", "kid not found in JWKS; refetching from \(jwksEndpoint)")
+                do {
+                    try await refreshJwks()
+                } catch {
+                    // Nothing was learned, so the next caller may try again at once.
+                    lastForcedRefetchAt = nil
+                    throw error
+                }
+            }
+            candidates = selectJwks(from: jwksCache?.keys ?? [:], kid: kid)
         }
         guard !candidates.isEmpty else {
             throw TokenVerificationError.keyNotFound
@@ -164,6 +155,30 @@ actor JwtVerifier {
         try validateClaims(payload, issuer: issuer, audience: audience, clockSkew: skew)
         return flatteningSingleAudience(payload)
             .mapValues(JSONValue.init(jsonSerializationOutput:))
+    }
+
+    /// Load the signing keys unless a fresh set is cached, so a caller about to spend a
+    /// single-use credential learns first whether it can verify what comes back.
+    func prefetchKeys() async throws {
+        if let cache = jwksCache, cache.expiresAt > Date() { return }
+        try await refreshJwks()
+    }
+
+    /// Replace the cached keys, joining a fetch that is already running.
+    private func refreshJwks() async throws {
+        if let jwksFetch { return try await jwksFetch.value }
+        let fetch = Task {
+            defer { jwksFetch = nil }
+            let keys = try await fetchJwks()
+            // A document with no usable key is a server fault. Cached, it would reject every
+            // good token until it expired.
+            guard !selectJwks(from: keys, kid: nil).isEmpty else {
+                throw TokenVerificationError.jwksFetchFailed
+            }
+            jwksCache = (keys: keys, expiresAt: Date().addingTimeInterval(Self.cacheTtl))
+        }
+        jwksFetch = fetch
+        try await fetch.value
     }
 
     private func parseJwt(_ token: String) throws -> (
@@ -179,28 +194,49 @@ actor JwtVerifier {
         let payloadData = try Base64Url.decode(String(parts[1]))
         let signature = try Base64Url.decode(String(parts[2]))
 
-        let headerJson = try JSONSerialization.jsonObject(with: headerData) as? [String: Any] ?? [:]
-        let payloadJson =
-            try JSONSerialization.jsonObject(with: payloadData) as? [String: Any] ?? [:]
+        guard
+            let headerJson = try? JSONSerialization.jsonObject(with: headerData) as? [String: Any],
+            let payloadJson = try? JSONSerialization.jsonObject(with: payloadData)
+                as? [String: Any]
+        else {
+            throw TokenVerificationError.invalidToken("JWT header or payload is not a JSON object")
+        }
 
         let signingInput = "\(parts[0]).\(parts[1])".data(using: .utf8) ?? Data()
         return (headerJson, payloadJson, signature, signingInput)
     }
 
-    private func fetchJwks(_ url: URL) async throws -> [String: Any] {
+    private func fetchJwks() async throws -> [String: Any] {
+        guard let url = URL(string: jwksEndpoint) else {
+            throw TokenVerificationError.invalidToken(
+                "Invalid JWKS endpoint URL: \(jwksEndpoint)")
+        }
+        // The JWKS endpoint is the root of trust for signature verification: require HTTPS so
+        // the keys can't be swapped over a downgraded transport.
+        guard url.scheme == "https" else {
+            throw TokenVerificationError.invalidToken("JWKS endpoint must use HTTPS")
+        }
+
+        log("INFO", "Fetching fresh JWKS from \(url.absoluteString)")
         var request = URLRequest(url: url)
         // An injected session may be backed by the app's shared URLCache and cookie jar, and a
         // cached JWKS would outlive a key rotation.
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.httpShouldHandleCookies = false
+        request.timeoutInterval = 10
 
-        let (data, response) = try await urlSession.data(for: request)
+        let (data, response) = try await urlSession.data(
+            for: request, delegate: RedirectRefusal())
         guard let httpResponse = response as? HTTPURLResponse,
             (200..<300).contains(httpResponse.statusCode)
         else {
             throw TokenVerificationError.jwksFetchFailed
         }
-        return try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+        // An unreadable body (a captive portal's page) means the keys were not obtained.
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw TokenVerificationError.jwksFetchFailed
+        }
+        return json
     }
 
     /// The keys from `jwks` that could plausibly have signed an RS256 JWT.

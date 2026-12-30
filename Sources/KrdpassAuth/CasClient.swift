@@ -75,7 +75,8 @@ final class CasClient: Sendable {
         request.timeoutInterval = 30.0
         applyNoStorePolicy(to: &request)
 
-        let (data, response) = try await self.session.data(for: request)
+        let (data, response) = try await self.session.data(
+            for: request, delegate: RedirectRefusal())
 
         guard let httpResponse = response as? HTTPURLResponse else {
             throw CasException(message: "Invalid response type")
@@ -221,7 +222,8 @@ final class CasClient: Sendable {
         applyNoStorePolicy(to: &request)
 
         return try await retry {
-            let (data, response) = try await self.session.data(for: request)
+            let (data, response) = try await self.session.data(
+                for: request, delegate: RedirectRefusal())
 
             guard let httpResponse = response as? HTTPURLResponse else {
                 throw CasException(message: "Invalid response type")
@@ -333,6 +335,21 @@ final class CasClient: Sendable {
     // 32 is above any OAuth error code or human wording and below every credential we send.
     private static let longBase64UrlRun = "[A-Za-z0-9_-]{32,}"
 
+}
+
+/// Every request carries a credential, and a 307/308 would send it on to whatever host the
+/// response names, so a redirect is returned as the answer instead of being followed. Set per
+/// task: a session delegate the app supplied keeps handling everything else.
+final class RedirectRefusal: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
 }
 
 /// Response from a PAR (Pushed Authorization Request) call.

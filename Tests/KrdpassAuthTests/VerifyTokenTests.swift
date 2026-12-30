@@ -16,6 +16,7 @@ final class VerifyTokenTests: XCTestCase {
     override func tearDown() {
         MockURLProtocol.responseQueue = []
         MockURLProtocol.lastRequest = nil
+        MockURLProtocol.latency = 0
         super.tearDown()
     }
 
@@ -393,6 +394,55 @@ final class VerifyTokenTests: XCTestCase {
         XCTAssertTrue(
             MockURLProtocol.responseQueue.isEmpty,
             "exactly the initial fetch + one rotation refetch should have been consumed")
+    }
+
+    func testVerifyToken_concurrentCallersShareTheRotationRefetch() async throws {
+        let auth = makeAuth()
+        let old = try JWTTestSupport.makeToken(
+            issuer: "https://issuer.example", audience: "test-aud", expiresIn: 300)
+        _ = try await auth.verifyToken(old, issuer: "https://issuer.example", audience: "test-aud")
+        let rotated = try JWTTestSupport.makeToken(
+            issuer: "https://issuer.example", audience: "test-aud", expiresIn: 300,
+            kid: "test-key-v2")
+        // One response only: a caller that fetched for itself, or gave up, would fail.
+        MockURLProtocol.enqueueResponse(Data(JWTTestSupport.jwkJsonRotated.utf8))
+        MockURLProtocol.latency = 0.3
+
+        async let first = auth.verifyToken(
+            rotated, issuer: "https://issuer.example", audience: "test-aud")
+        async let second = auth.verifyToken(
+            rotated, issuer: "https://issuer.example", audience: "test-aud")
+
+        let subjects = try await [first["sub"]?.stringValue, second["sub"]?.stringValue]
+        XCTAssertEqual(subjects, ["test-subject", "test-subject"])
+    }
+
+    func testVerifyToken_aKeySetWithNoUsableKeyIsNotCached() async throws {
+        MockURLProtocol.setResponse(Data(#"{"keys":[]}"#.utf8))
+        MockURLProtocol.enqueueResponse(Data(JWTTestSupport.jwkJson.utf8))
+        let token = try JWTTestSupport.makeToken(
+            issuer: KrdpassEnvironment.production.authServerUrl, audience: "test-client",
+            expiresIn: 300)
+        let auth = makeAuth()
+
+        do {
+            _ = try await auth.verifyToken(idToken: token)
+            XCTFail("no key means nothing was verified")
+        } catch let error as KrdpassError {
+            XCTAssertEqual(error.code, "network_error")
+        }
+        _ = try await auth.verifyToken(idToken: token)
+    }
+
+    func testVerifyToken_aNonJsonSegmentIsInvalidIdToken() async throws {
+        let auth = makeAuth()
+        let segment = JWTTestSupport.base64UrlEncode(Data("not json".utf8))
+        do {
+            _ = try await auth.verifyToken(idToken: "\(segment).\(segment).\(segment)")
+            XCTFail("expected a malformed token to be rejected")
+        } catch let error as KrdpassError {
+            XCTAssertEqual(error.code, "invalid_id_token")
+        }
     }
 
     /// The `aud` check requires exact equality, so every multi-audience token is rejected
